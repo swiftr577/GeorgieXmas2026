@@ -103,21 +103,26 @@
     100% { opacity: 1; background-position: -40% 0; }
   }
 
-  #paper {
+  .paper {
     position: absolute;
     inset: -2px;
     width: calc(100% + 4px);
     height: calc(100% + 4px);
     border-radius: 3px;
-    cursor: grab;
-    outline-offset: 6px;
+    pointer-events: none;
     transition: transform .75s cubic-bezier(.55, 0, .9, .45), opacity .6s ease-in .15s;
   }
-  #paper.fall {
-    transform: translateY(60vh) rotate(7deg);
+  .paper.fall {
+    transform: translateY(60vh) rotate(var(--spin, 7deg));
     opacity: 0;
-    pointer-events: none;
   }
+  #touch {
+    position: absolute;
+    inset: -2px;
+    cursor: grab;
+    outline-offset: 6px;
+  }
+  .gift.revealed #touch { pointer-events: none; }
 
   .twine {
     position: absolute;
@@ -206,7 +211,7 @@
     text-align: center;
     text-shadow: 0 1px 0 rgba(0, 0, 0, .3);
   }
-  .rewrap, .sound {
+  .rewrap, .sound, .layers {
     border: 0;
     background: none;
     color: var(--ink);
@@ -225,15 +230,17 @@
   }
   .rewrap.show { visibility: visible; opacity: 1; }
   .rewrap:active { background: rgba(244, 235, 221, .14); }
-  .sound {
+  .sound, .layers {
     position: fixed;
     top: calc(env(safe-area-inset-top) + 8px);
-    right: 12px;
     padding: 6px 10px;
     font-size: 20px;
     opacity: .75;
     z-index: 5;
   }
+  .sound { right: 12px; }
+  .layers { left: 12px; transition: opacity .3s; }
+  .layers.away { opacity: 0; pointer-events: none; }
   :focus-visible { outline: 2px solid var(--ink); border-radius: 6px; }
 
   #fx {
@@ -247,14 +254,15 @@
 
   @media (prefers-reduced-motion: reduce) {
     .gift.tied .bow-art, .gift.revealed .card, .gift.revealed .sheen { animation: none; }
-    .twine, .bow, #paper { transition: opacity .3s; }
+    .twine, .bow, .paper { transition: opacity .3s; }
     .gift.untied .twine, .gift.untied .bow { transform: none !important; opacity: 0; }
-    #paper.fall { transform: none; }
+    .paper.fall { transform: none; }
   }
 </style>
 </head>
 <body>
 <main class="stage">
+  <button class="layers" id="layersBtn" type="button"></button>
   <button class="sound" id="sound" type="button" aria-pressed="true">Sound on</button>
 
   <div class="gift tied" id="gift">
@@ -264,7 +272,8 @@
       <div class="sheen"></div>
     </div>
 
-    <canvas id="paper" width="864" height="1152" aria-label="Wrapping paper"></canvas>
+    <div id="papers" aria-hidden="true"></div>
+    <div id="touch"></div>
 
     <div class="twine v"></div>
     <div class="twine h"></div>
@@ -305,17 +314,21 @@
 (() => {
   'use strict';
   const $ = id => document.getElementById(id);
-  const gift = $('gift'), card = $('card'), paper = $('paper'), bow = $('bow');
-  const prompt = $('prompt'), rewrap = $('rewrap'), soundBtn = $('sound'), fx = $('fx');
-  const ctx = paper.getContext('2d', { willReadFrequently: false });
-  const W = paper.width, H = paper.height;
+  const gift = $('gift'), card = $('card'), papers = $('papers'), touch = $('touch'), bow = $('bow');
+  const prompt = $('prompt'), rewrap = $('rewrap'), soundBtn = $('sound'), layersBtn = $('layersBtn'), fx = $('fx');
+  const W = 864, H = 1152;
+  const MAX_LAYERS = 5;
+  // share of a layer gone before the rest falls away: less for the outer layers so five isn't a chore
+  const tearDone = () => idx === layers.length - 1 ? 0.55 : 0.4;
   const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
   const rand = (a, b) => a + Math.random() * (b - a);
-  const TEAR_DONE = 0.55;  // share of paper gone before the rest falls away
+  const pick = a => a[Math.random() * a.length | 0];
 
   let state = 'tied';      // tied -> tearing -> revealed
+  let layers = [];         // outermost first: { cv, ctx, design }
+  let idx = 0;             // layer currently being torn
 
-  /* ---------- Gift tag (optional ?to=Name&from=Name) ---------- */
+  /* ---------- Settings from the link: ?to=Name&from=Name&layers=1..5 ---------- */
   const q = new URLSearchParams(location.search);
   const clean = s => (s || '').trim().slice(0, 18);
   const to = clean(q.get('to')), from = clean(q.get('from'));
@@ -325,94 +338,248 @@
     s.textContent = 'from ' + from;
     $('tag').appendChild(s);
   }
+  const clampLayers = n => Math.min(MAX_LAYERS, Math.max(1, Math.round(n) || 3));
+  const layersLocked = q.has('layers');   // a link that sets the count hides the picker
+  let layerCount = 3;
+  if (layersLocked) layerCount = clampLayers(+q.get('layers'));
+  else { try { layerCount = clampLayers(+localStorage.getItem('present.layers')); } catch (e) {} }
 
-  /* ---------- Kraft wrapping paper ---------- */
-  function snowflake(x, y, r, rot) {
-    ctx.save();
-    ctx.translate(x, y);
-    ctx.rotate(rot);
-    ctx.beginPath();
-    for (let i = 0; i < 6; i++) {
-      ctx.rotate(Math.PI / 3);
-      ctx.moveTo(0, 0); ctx.lineTo(0, r);
-      ctx.moveTo(0, r * .58); ctx.lineTo(r * .26, r * .84);
-      ctx.moveTo(0, r * .58); ctx.lineTo(-r * .26, r * .84);
-    }
-    ctx.stroke();
-    ctx.restore();
-  }
-
-  function drawPaper() {
-    ctx.globalCompositeOperation = 'source-over';
-    ctx.globalAlpha = 1;
-    ctx.clearRect(0, 0, W, H);
-    ctx.fillStyle = '#B78A5B';
-    ctx.fillRect(0, 0, W, H);
-
-    // soft mottling
-    for (let i = 0; i < 46; i++) {
+  /* ---------- Wrapping paper designs ---------- */
+  function base(c, color, grain, fibres) {
+    c.globalCompositeOperation = 'source-over';
+    c.globalAlpha = 1;
+    c.clearRect(0, 0, W, H);
+    c.fillStyle = color;
+    c.fillRect(0, 0, W, H);
+    for (let i = 0; i < 40; i++) {            // soft mottling
       const x = rand(0, W), y = rand(0, H), r = rand(80, 260);
-      const g = ctx.createRadialGradient(x, y, 0, x, y, r);
-      const c = Math.random() < .5 ? '255,236,205' : '80,48,20';
-      g.addColorStop(0, `rgba(${c},.07)`);
-      g.addColorStop(1, `rgba(${c},0)`);
-      ctx.fillStyle = g;
-      ctx.fillRect(x - r, y - r, r * 2, r * 2);
+      const g = c.createRadialGradient(x, y, 0, x, y, r);
+      const k = Math.random() < .5 ? '255,244,225' : '30,20,10';
+      g.addColorStop(0, `rgba(${k},.06)`);
+      g.addColorStop(1, `rgba(${k},0)`);
+      c.fillStyle = g;
+      c.fillRect(x - r, y - r, r * 2, r * 2);
     }
-    // fibres
-    ctx.lineCap = 'round';
-    for (let i = 0; i < 3200; i++) {
-      const x = rand(0, W), y = rand(0, H), a = rand(-.5, .5) + (Math.random() < .2 ? rand(0, 3) : 0), l = rand(5, 28);
-      ctx.strokeStyle = Math.random() < .55 ? 'rgba(255,238,210,.09)' : 'rgba(74,42,16,.09)';
-      ctx.lineWidth = rand(.6, 1.6);
-      ctx.beginPath();
-      ctx.moveTo(x, y);
-      ctx.lineTo(x + Math.cos(a) * l, y + Math.sin(a) * l);
-      ctx.stroke();
-    }
-    // grain
-    const img = ctx.getImageData(0, 0, W, H), d = img.data;
-    for (let i = 0; i < d.length; i += 4) {
-      const n = (Math.random() - .5) * 16;
-      d[i] += n; d[i + 1] += n; d[i + 2] += n;
-    }
-    ctx.putImageData(img, 0, 0);
-
-    // white-ink stamps
-    ctx.strokeStyle = ctx.fillStyle = '#F8F0E2';
-    const step = 122;
-    let row = 0;
-    for (let y = 44; y < H + 20; y += step * .78, row++) {
-      for (let x = (row % 2 ? step / 2 : 0) + 30; x < W + 20; x += step) {
-        const jx = x + rand(-9, 9), jy = y + rand(-9, 9);
-        ctx.globalAlpha = rand(.62, .9);
-        if ((row + Math.round(x / step)) % 3 === 0) {
-          ctx.beginPath(); ctx.arc(jx, jy, rand(4.5, 6.5), 0, 7); ctx.fill();
-        } else {
-          ctx.lineWidth = 3.6;
-          snowflake(jx, jy, rand(19, 25), rand(0, 1));
-        }
+    if (fibres) {
+      c.lineCap = 'round';
+      for (let i = 0; i < 3200; i++) {
+        const x = rand(0, W), y = rand(0, H), a = rand(-.5, .5) + (Math.random() < .2 ? rand(0, 3) : 0), l = rand(5, 28);
+        c.strokeStyle = Math.random() < .55 ? 'rgba(255,238,210,.09)' : 'rgba(74,42,16,.09)';
+        c.lineWidth = rand(.6, 1.6);
+        c.beginPath();
+        c.moveTo(x, y);
+        c.lineTo(x + Math.cos(a) * l, y + Math.sin(a) * l);
+        c.stroke();
       }
     }
-    ctx.globalAlpha = 1;
-
-    // darker edges so the parcel has some thickness
+    const img = c.getImageData(0, 0, W, H), d = img.data;
+    for (let i = 0; i < d.length; i += 4) {
+      const n = (Math.random() - .5) * grain;
+      d[i] += n; d[i + 1] += n; d[i + 2] += n;
+    }
+    c.putImageData(img, 0, 0);
+  }
+  function edges(c) {                         // darker edges so the parcel has some thickness
     const edge = (x0, y0, x1, y1, rx, ry, rw, rh) => {
-      const g = ctx.createLinearGradient(x0, y0, x1, y1);
-      g.addColorStop(0, 'rgba(50,28,10,.3)');
-      g.addColorStop(1, 'rgba(50,28,10,0)');
-      ctx.fillStyle = g;
-      ctx.fillRect(rx, ry, rw, rh);
+      const g = c.createLinearGradient(x0, y0, x1, y1);
+      g.addColorStop(0, 'rgba(30,18,8,.3)');
+      g.addColorStop(1, 'rgba(30,18,8,0)');
+      c.fillStyle = g;
+      c.fillRect(rx, ry, rw, rh);
     };
+    c.globalAlpha = 1;
     edge(0, 0, 30, 0, 0, 0, 30, H);
     edge(W, 0, W - 30, 0, W - 30, 0, 30, H);
     edge(0, 0, 0, 30, 0, 0, W, 30);
     edge(0, H, 0, H - 38, 0, H - 38, W, 38);
   }
+  // staggered grid with a little hand-stamped wobble
+  function scatter(step, fn) {
+    let row = 0;
+    for (let y = 44; y < H + 20; y += step * .78, row++) {
+      let col = 0;
+      for (let x = (row % 2 ? step / 2 : 0) + 30; x < W + 20; x += step, col++) {
+        fn(x + rand(-9, 9), y + rand(-9, 9), row, col);
+      }
+    }
+  }
+  function snowflake(c, x, y, r, rot) {
+    c.save();
+    c.translate(x, y);
+    c.rotate(rot);
+    c.beginPath();
+    for (let i = 0; i < 6; i++) {
+      c.rotate(Math.PI / 3);
+      c.moveTo(0, 0); c.lineTo(0, r);
+      c.moveTo(0, r * .58); c.lineTo(r * .26, r * .84);
+      c.moveTo(0, r * .58); c.lineTo(-r * .26, r * .84);
+    }
+    c.stroke();
+    c.restore();
+  }
+  function star(c, x, y, r, rot) {
+    c.beginPath();
+    for (let i = 0; i < 10; i++) {
+      const a = rot + i * Math.PI / 5, rr = i % 2 ? r * .44 : r;
+      c.lineTo(x + Math.sin(a) * rr, y - Math.cos(a) * rr);
+    }
+    c.closePath();
+    c.fill();
+  }
+  function tree(c, x, y, s) {
+    c.beginPath();
+    for (let i = 0; i < 3; i++) {
+      const top = y - s + i * s * .5, w = s * (.42 + i * .2);
+      c.moveTo(x, top); c.lineTo(x + w, top + s * .7); c.lineTo(x - w, top + s * .7); c.closePath();
+    }
+    c.rect(x - s * .1, y + s * .68, s * .2, s * .28);
+    c.fill();
+  }
+
+  const DESIGNS = [
+    { // brown kraft, white-ink snowflakes
+      rim: '#EEDFC6', scraps: ['#B78A5B', '#A97C4F', '#EEDFC6', '#C39868'],
+      draw(c) {
+        base(c, '#B78A5B', 16, true);
+        c.strokeStyle = c.fillStyle = '#F8F0E2';
+        c.lineCap = 'round';
+        scatter(122, (x, y, row, col) => {
+          c.globalAlpha = rand(.62, .9);
+          if ((row + col) % 3 === 0) { c.beginPath(); c.arc(x, y, rand(4.5, 6.5), 0, 7); c.fill(); }
+          else { c.lineWidth = 3.6; snowflake(c, x, y, rand(19, 25), rand(0, 1)); }
+        });
+      }
+    },
+    { // candy-cane stripes
+      rim: '#F7F3EA', scraps: ['#B3202A', '#F6EEDC', '#C8323B', '#F7F3EA'],
+      draw(c) {
+        base(c, '#B3202A', 9, false);
+        c.save();
+        c.translate(W / 2, H / 2);
+        c.rotate(-Math.PI / 4);
+        c.fillStyle = '#F6EEDC';
+        for (let x = -1100; x < 1100; x += 118) {
+          c.globalAlpha = .94;
+          c.fillRect(x, -1100, 40, 2200);
+          c.globalAlpha = .8;
+          c.fillRect(x + 56, -1100, 7, 2200);
+        }
+        c.restore();
+      }
+    },
+    { // yesterday's newspaper
+      rim: '#F3F0E6', scraps: ['#E7E1D2', '#D2CCBD', '#8D8A84', '#F3F0E6'],
+      draw(c) {
+        base(c, '#E7E1D2', 10, false);
+        c.save();
+        c.translate(W / 2, H / 2);
+        c.rotate(-.1);
+        const X0 = -W * .64, X1 = W * .64, Y0 = -H * .62, Y1 = H * .62;
+        const cols = 4, gut = 26, cw = (X1 - X0 - gut * (cols - 1)) / cols;
+        for (let i = 0; i < cols; i++) {
+          const x = X0 + i * (cw + gut);
+          let y = Y0 + rand(0, 40);
+          while (y < Y1) {
+            const kind = Math.random();
+            if (kind < .12) {                 // photo
+              const h = rand(110, 170);
+              c.fillStyle = 'rgba(60,56,52,.42)';
+              c.fillRect(x, y, cw, h);
+              c.fillStyle = 'rgba(235,230,220,.35)';
+              c.beginPath(); c.arc(x + cw * rand(.3, .7), y + h * .55, h * .28, 0, 7); c.fill();
+              y += h + 16;
+            } else if (kind < .3) {           // headline
+              c.fillStyle = 'rgba(38,34,30,.8)';
+              for (let l = 0, n = 1 + (Math.random() * 2 | 0); l < n; l++) {
+                c.fillRect(x, y, cw * rand(.6, 1), 15);
+                y += 23;
+              }
+              y += 6;
+            } else {                          // paragraph of word-shaped marks
+              c.fillStyle = 'rgba(48,44,40,.5)';
+              const n = 5 + (Math.random() * 8 | 0);
+              for (let l = 0; l < n; l++) {
+                const end = x + cw * (l === n - 1 ? rand(.3, .8) : 1);
+                let wx = x + (l ? 0 : 14);
+                while (wx < end - 12) {
+                  const ww = Math.min(rand(12, 50), end - wx);
+                  c.fillRect(wx, y, ww, 5);
+                  wx += ww + 6;
+                }
+                y += 12;
+              }
+              y += 9;
+            }
+          }
+          if (i) { c.fillStyle = 'rgba(48,44,40,.25)'; c.fillRect(x - gut / 2, Y0, 1.5, Y1 - Y0); }
+        }
+        // masthead
+        c.fillStyle = '#E7E1D2';
+        c.fillRect(X0, -H / 2 + 44, X1 - X0, 132);
+        c.fillStyle = 'rgba(34,30,27,.88)';
+        c.fillRect(X0, -H / 2 + 52, X1 - X0, 5);
+        c.fillRect(X0, -H / 2 + 160, X1 - X0, 2);
+        c.fillRect(X0, -H / 2 + 166, X1 - X0, 5);
+        c.font = 'bold 66px Georgia, "Times New Roman", Times, serif';
+        c.textAlign = 'center';
+        c.textBaseline = 'middle';
+        c.fillText('The North Pole Gazette', 0, -H / 2 + 110, W * .92);
+        c.restore();
+      }
+    },
+    { // midnight blue, gold stars
+      rim: '#F7F3EA', scraps: ['#182848', '#E8C15A', '#22386A', '#F7F3EA'],
+      draw(c) {
+        base(c, '#182848', 9, false);
+        c.fillStyle = '#E8C15A';
+        scatter(112, (x, y, row, col) => {
+          c.globalAlpha = rand(.8, 1);
+          if ((row * 2 + col) % 4 === 1) { c.beginPath(); c.arc(x, y, rand(3, 5), 0, 7); c.fill(); }
+          else star(c, x, y, rand(11, 24), rand(-.4, .4));
+        });
+      }
+    },
+    { // ice blue, white trees and snow
+      rim: '#FFFFFF', scraps: ['#BCD8E4', '#FFFFFF', '#A5C7D6', '#F7F3EA'],
+      draw(c) {
+        base(c, '#BCD8E4', 9, false);
+        scatter(132, (x, y, row, col) => {
+          if ((row + col) % 2) {
+            c.fillStyle = '#2F7F7A'; c.globalAlpha = .9;
+            tree(c, x, y, rand(24, 32));
+          } else {
+            c.fillStyle = '#FFFFFF'; c.globalAlpha = .95;
+            c.beginPath(); c.arc(x, y, rand(7, 12), 0, 7); c.fill();
+            c.beginPath(); c.arc(x + rand(22, 34), y + rand(-30, 30), rand(3, 5), 0, 7); c.fill();
+          }
+        });
+      }
+    }
+  ];
+
+  function wrap() {
+    papers.textContent = '';
+    layers = [];
+    idx = 0;
+    for (let i = 0; i < layerCount; i++) {
+      const cv = document.createElement('canvas');
+      cv.width = W; cv.height = H;
+      cv.className = 'paper';
+      cv.style.zIndex = layerCount - i;
+      cv.style.setProperty('--spin', (i % 2 ? -7 : 7) + 'deg');
+      const ctx = cv.getContext('2d');
+      const design = DESIGNS[i];
+      design.draw(ctx);
+      edges(ctx);
+      papers.appendChild(cv);
+      layers.push({ cv, ctx, design });
+    }
+  }
 
   /* ---------- Tearing ---------- */
   const R = 84;            // tear radius in canvas px
   function blob(x, y, r) {
+    const { ctx, design } = layers[idx];
     const n = 11, pts = [];
     const a0 = rand(0, 6.28);
     for (let i = 0; i < n; i++) {
@@ -425,13 +592,13 @@
       ctx.closePath();
     };
     // pale torn rim, only where paper still exists
+    ctx.globalAlpha = 1;
     ctx.globalCompositeOperation = 'source-atop';
-    ctx.fillStyle = '#EEDFC6';
+    ctx.fillStyle = design.rim;
     trace(1 + 10 / r); ctx.fill();
     ctx.globalCompositeOperation = 'destination-out';
     trace(1); ctx.fill();
   }
-
   function tearLine(x0, y0, x1, y1) {
     const dist = Math.hypot(x1 - x0, y1 - y0);
     const steps = Math.max(1, Math.ceil(dist / (R * .4)));
@@ -445,8 +612,9 @@
   probe.width = 54; probe.height = 72;
   const pctx = probe.getContext('2d', { willReadFrequently: true });
   function tornShare() {
+    if (!layers[idx]) return 1;
     pctx.clearRect(0, 0, 54, 72);
-    pctx.drawImage(paper, 0, 0, 54, 72);
+    pctx.drawImage(layers[idx].cv, 0, 0, 54, 72);
     const d = pctx.getImageData(0, 0, 54, 72).data;
     let gone = 0;
     for (let i = 3; i < d.length; i += 4) if (d[i] < 110) gone++;
@@ -454,22 +622,22 @@
   }
 
   const toCanvas = e => {
-    const r = paper.getBoundingClientRect();
+    const r = touch.getBoundingClientRect();
     return [(e.clientX - r.left) / r.width * W, (e.clientY - r.top) / r.height * H];
   };
 
   let last = null, lastCheck = 0;
-  paper.addEventListener('pointerdown', e => {
+  touch.addEventListener('pointerdown', e => {
     if (state === 'tied') { nudgeBow(); return; }
     if (state !== 'tearing') return;
     e.preventDefault();
-    paper.setPointerCapture(e.pointerId);
+    touch.setPointerCapture(e.pointerId);
     last = toCanvas(e);
     blob(last[0], last[1], R * .9);
     scraps(e.clientX, e.clientY, 0, 0, 3);
-    tearSound(12);
+    tearSound(30);
   });
-  paper.addEventListener('pointermove', e => {
+  touch.addEventListener('pointermove', e => {
     if (!last || state !== 'tearing') return;
     const p = toCanvas(e);
     const speed = Math.hypot(p[0] - last[0], p[1] - last[1]);
@@ -479,18 +647,34 @@
     tearSound(speed);
     last = p;
     const now = performance.now();
-    if (now - lastCheck > 220) { lastCheck = now; if (tornShare() > TEAR_DONE) reveal(); }
+    if (now - lastCheck > 220) { lastCheck = now; if (tornShare() > tearDone()) layerDone(); }
   });
   const endTear = () => {
     if (!last) return;
     last = null;
-    if (state === 'tearing' && tornShare() > TEAR_DONE) reveal();
+    if (state === 'tearing' && tornShare() > tearDone()) layerDone();
   };
-  paper.addEventListener('pointerup', endTear);
-  paper.addEventListener('pointercancel', endTear);
-  paper.addEventListener('keydown', e => {
-    if (state === 'tearing' && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); reveal(); }
+  touch.addEventListener('pointerup', endTear);
+  touch.addEventListener('pointercancel', endTear);
+  touch.addEventListener('keydown', e => {
+    if (state === 'tearing' && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); layerDone(); }
   });
+
+  const MORE = ['More paper! Keep tearing', 'And another one\u2026', 'Still more paper\u2026'];
+  function layerDone() {
+    if (state !== 'tearing') return;
+    last = null;                              // each layer needs a fresh swipe
+    const L = layers[idx];
+    const r = gift.getBoundingClientRect();
+    for (let i = 0; i < 30; i++) scraps(rand(r.left, r.right), rand(r.top, r.bottom), rand(-4, 4), rand(-6, 0), 1);
+    L.cv.classList.add('fall');
+    idx++;
+    if (idx >= layers.length) { reveal(r); return; }
+    tearGainTo(0);
+    thump();
+    const left = layers.length - idx;
+    say(left === 1 ? 'Last layer!' : MORE[(idx - 1) % MORE.length]);
+  }
 
   /* ---------- Bow ---------- */
   let drag = null;
@@ -531,29 +715,23 @@
     if (state !== 'tied') return;
     state = 'tearing';
     gift.classList.replace('tied', 'untied');
+    layersBtn.classList.add('away');
     const fling = Math.abs(dx) > 8 ? Math.sign(dx) : 1;
     bow.style.transform = reduceMotion ? '' :
       `translate(${dx * .7 + fling * 90}px, ${dy * .7 + innerHeight}px) rotate(${fling * 50}deg)`;
     swish();
     say('Now tear off the paper');
-    paper.tabIndex = 0;
-    paper.setAttribute('role', 'button');
-    paper.setAttribute('aria-label', 'Tear off the paper');
-    if (document.activeElement === bow) paper.focus({ preventScroll: true });
+    touch.tabIndex = 0;
+    touch.setAttribute('role', 'button');
+    touch.setAttribute('aria-label', 'Tear off the paper');
+    if (document.activeElement === bow) touch.focus({ preventScroll: true });
   }
 
   /* ---------- Reveal and reset ---------- */
-  function reveal() {
-    if (state === 'revealed') return;
+  function reveal(r) {
     state = 'revealed';
-    last = null;
-    const r = gift.getBoundingClientRect();
-    if (!reduceMotion) {
-      for (let i = 0; i < 34; i++) scraps(rand(r.left, r.right), rand(r.top, r.bottom), rand(-4, 4), rand(-6, 0), 1);
-      setTimeout(() => confetti(r), 260);
-    }
-    paper.classList.add('fall');
-    paper.removeAttribute('tabindex');
+    if (!reduceMotion) setTimeout(() => confetti(r), 260);
+    touch.removeAttribute('tabindex');
     gift.classList.add('revealed');
     tearGainTo(0);
     setTimeout(chime, 240);
@@ -563,22 +741,34 @@
 
   function reset() {
     state = 'tied';
+    last = null;
     rewrap.classList.remove('show');
     gift.classList.remove('revealed', 'untied');
     gift.classList.add('tied');
     card.style.removeProperty('--rx');
     card.style.removeProperty('--ry');
-    paper.style.transition = 'none';
-    drawPaper();
-    paper.classList.remove('fall');
-    void paper.offsetWidth;
-    paper.style.transition = '';
+    wrap();
     bow.style.transform = '';
+    if (!layersLocked) layersBtn.classList.remove('away');
     say('Pull the bow to untie it');
   }
   rewrap.addEventListener('click', reset);
 
   function say(t) { prompt.textContent = t; }
+
+  /* ---------- How many layers ---------- */
+  function showLayerCount() {
+    layersBtn.textContent = layerCount + (layerCount === 1 ? ' layer' : ' layers');
+    layersBtn.setAttribute('aria-label', `${layerCount} of ${MAX_LAYERS} paper layers. Tap to change.`);
+  }
+  layersBtn.addEventListener('click', () => {
+    if (state !== 'tied') return;
+    layerCount = layerCount % MAX_LAYERS + 1;
+    try { localStorage.setItem('present.layers', layerCount); } catch (e) {}
+    showLayerCount();
+    wrap();
+  });
+  if (layersLocked) layersBtn.classList.add('away');
 
   /* ---------- Tilt the card once it is out ---------- */
   card.addEventListener('pointerdown', e => {
@@ -616,17 +806,17 @@
   addEventListener('resize', sizeFx);
   sizeFx();
 
-  const SCRAP = ['#B78A5B', '#A97C4F', '#EEDFC6', '#C39868'];
   const PARTY = ['#E8C15A', '#F6EEDC', '#C3272F', '#F2D98A', '#2F8562'];
   function scraps(x, y, vx, vy, n) {
     if (reduceMotion) return;
-    for (let i = 0; i < n && parts.length < 260; i++) {
+    const colours = (layers[idx] || layers[layers.length - 1]).design.scraps;
+    for (let i = 0; i < n && parts.length < 280; i++) {
       parts.push({
         x: x + rand(-14, 14), y: y + rand(-14, 14),
         vx: vx * .25 + rand(-2.2, 2.2), vy: vy * .25 + rand(-4, -.5),
         w: rand(7, 19), h: rand(5, 13), rot: rand(0, 6.28), vr: rand(-.25, .25),
         ph: rand(0, 6.28), vph: rand(.08, .22), g: .32, drag: .985,
-        c: SCRAP[Math.random() * SCRAP.length | 0], jag: true
+        c: pick(colours), jag: true
       });
     }
     run();
@@ -640,7 +830,7 @@
         vx: Math.cos(a) * s, vy: Math.sin(a) * s - 3,
         w: rand(6, 12), h: rand(9, 16), rot: rand(0, 6.28), vr: rand(-.3, .3),
         ph: rand(0, 6.28), vph: rand(.12, .3), g: .2, drag: .975,
-        c: PARTY[Math.random() * PARTY.length | 0]
+        c: pick(PARTY)
       });
     }
     run();
@@ -678,70 +868,120 @@
     if (parts.length) raf = requestAnimationFrame(frame);
   }
 
-  /* ---------- Sound: paper rip and a small chime ---------- */
-  let ac = null, tearGain = null, soundOn = true;
+  /* ---------- Sound: paper rip, a thump per layer, a chime at the end ---------- */
+  let ac = null, out = null, tearGain = null, meter = null, soundOn = true, hush = null;
+  const isIOS = /iP(hone|ad|od)/.test(navigator.userAgent) ||
+    (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+
+  // iPhones mute web-page sound effects while the ring/silent switch is on silent.
+  // Marking the page as media playback lets them through.
+  function beatSilentSwitch() {
+    try {
+      if (navigator.audioSession) { navigator.audioSession.type = 'playback'; return; }
+    } catch (e) {}
+    if (!isIOS) return;
+    if (!hush) {                              // older iOS: a silent looping clip has the same effect
+      const n = 4000, wav = new Uint8Array(44 + n), v = new DataView(wav.buffer);
+      const put = (o, s) => [...s].forEach((ch, i) => wav[o + i] = ch.charCodeAt(0));
+      put(0, 'RIFF'); v.setUint32(4, 36 + n, true); put(8, 'WAVEfmt ');
+      v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
+      v.setUint32(24, 8000, true); v.setUint32(28, 8000, true); v.setUint16(32, 1, true); v.setUint16(34, 8, true);
+      put(36, 'data'); v.setUint32(40, n, true);
+      wav.fill(128, 44);
+      hush = new Audio(URL.createObjectURL(new Blob([wav], { type: 'audio/wav' })));
+      hush.loop = true;
+      hush.setAttribute('playsinline', '');
+    }
+    if (hush.paused) hush.play().catch(() => {});
+  }
+
   function unlock() {
     if (!soundOn) return;
     try {
+      beatSilentSwitch();
       if (!ac) {
         const AC = window.AudioContext || window.webkitAudioContext;
         if (!AC) return;
         ac = new AC();
+        out = ac.createDynamicsCompressor();
+        meter = ac.createAnalyser();
+        out.connect(meter);
+        out.connect(ac.destination);
         const len = ac.sampleRate * 2, buf = ac.createBuffer(1, len, ac.sampleRate), ch = buf.getChannelData(0);
-        for (let i = 0; i < len; i++) ch[i] = (Math.random() * 2 - 1) * (Math.random() < .04 ? 1 : .3);
+        for (let i = 0; i < len; i++) ch[i] = (Math.random() * 2 - 1) * (Math.random() < .05 ? 1 : .45);
         const src = ac.createBufferSource(); src.buffer = buf; src.loop = true;
-        const bp = ac.createBiquadFilter(); bp.type = 'bandpass'; bp.frequency.value = 3200; bp.Q.value = .6;
+        const bp = ac.createBiquadFilter(); bp.type = 'bandpass'; bp.frequency.value = 2800; bp.Q.value = .5;
         tearGain = ac.createGain(); tearGain.gain.value = 0;
-        src.connect(bp).connect(tearGain).connect(ac.destination);
+        src.connect(bp); bp.connect(tearGain); tearGain.connect(out);
         src.start();
       }
-      if (ac.state === 'suspended') ac.resume();
-    } catch (err) { ac = null; }
+      if (ac.state !== 'running') ac.resume();
+    } catch (err) { /* no sound on this device; the rest still works */ }
   }
-  ['pointerdown', 'pointerup', 'touchend', 'click', 'keydown'].forEach(t => addEventListener(t, unlock, { passive: true }));
+  // touchend / pointerup / click are the taps iOS accepts for starting audio
+  ['touchstart', 'touchend', 'pointerdown', 'pointerup', 'mousedown', 'click', 'keydown']
+    .forEach(t => document.addEventListener(t, unlock, { capture: true, passive: true }));
+  document.addEventListener('visibilitychange', () => { if (!document.hidden && ac && soundOn) ac.resume(); });
 
   function tearGainTo(v) {
     if (!ac || !tearGain) return;
     const t = ac.currentTime;
     tearGain.gain.cancelScheduledValues(t);
     tearGain.gain.setTargetAtTime(v, t, .012);
-    if (v) tearGain.gain.setTargetAtTime(0, t + .07, .05);
+    if (v) tearGain.gain.setTargetAtTime(0, t + .08, .06);
   }
-  function tearSound(speed) { if (soundOn) tearGainTo(Math.min(.55, .1 + speed * .006)); }
+  function tearSound(speed) { if (soundOn) tearGainTo(Math.min(1.1, .3 + speed * .012)); }
   function tone(f, at, dur, vol, type) {
     const o = ac.createOscillator(), g = ac.createGain();
     o.type = type || 'sine'; o.frequency.value = f;
     g.gain.setValueAtTime(0, at);
     g.gain.linearRampToValueAtTime(vol, at + .012);
     g.gain.exponentialRampToValueAtTime(.0001, at + dur);
-    o.connect(g).connect(ac.destination);
+    o.connect(g); g.connect(out);
     o.start(at); o.stop(at + dur + .05);
   }
   function chime() {
     if (!ac || !soundOn) return;
     const t = ac.currentTime;
     [659.25, 830.61, 987.77, 1318.51, 1661.22].forEach((f, i) => {
-      tone(f, t + i * .085, 1.5, .13);
-      tone(f * 2.01, t + i * .085, .7, .035);
+      tone(f, t + i * .085, 1.6, .22);
+      tone(f * 2.01, t + i * .085, .8, .06);
     });
   }
-  function swish() {
+  function thump() {
     if (!ac || !soundOn) return;
-    tearGainTo(.22);
+    const t = ac.currentTime;
+    tone(392, t, .22, .2, 'triangle');
+    tone(523.25, t + .09, .3, .2, 'triangle');
   }
+  function swish() { if (ac && soundOn) tearGainTo(.5); }
   soundBtn.addEventListener('click', () => {
     soundOn = !soundOn;
     soundBtn.textContent = soundOn ? 'Sound on' : 'Sound off';
     soundBtn.setAttribute('aria-pressed', soundOn);
-    if (soundOn) unlock(); else if (ac) { tearGainTo(0); ac.suspend(); }
+    if (soundOn) unlock();
+    else {
+      if (ac) { tearGainTo(0); ac.suspend(); }
+      if (hush) hush.pause();
+    }
   });
 
   /* ---------- Go ---------- */
-  drawPaper();
+  showLayerCount();
+  wrap();
   say('Pull the bow to untie it');
 
   // small hook for automated checks
-  window.__present = { state: () => state, tornShare, reveal, reset };
+  window.__present = {
+    state: () => state, layer: () => idx, layers: () => layers.length, tornShare,
+    audio: () => ac ? ac.state : 'none',
+    level: () => {
+      if (!meter) return 0;
+      const b = new Float32Array(meter.fftSize);
+      meter.getFloatTimeDomainData(b);
+      return Math.sqrt(b.reduce((s, x) => s + x * x, 0) / b.length);
+    }
+  };
 })();
 </script>
 </body>
