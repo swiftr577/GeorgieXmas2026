@@ -103,6 +103,12 @@
     100% { opacity: 1; background-position: -40% 0; }
   }
 
+  /* own stacking context, so the stacked papers stay underneath the twine and bow */
+  #papers {
+    position: absolute;
+    inset: 0;
+    isolation: isolate;
+  }
   .paper {
     position: absolute;
     inset: -2px;
@@ -338,9 +344,9 @@
     s.textContent = 'from ' + from;
     $('tag').appendChild(s);
   }
-  const clampLayers = n => Math.min(MAX_LAYERS, Math.max(1, Math.round(n) || 3));
+  const clampLayers = n => Math.min(MAX_LAYERS, Math.max(1, Math.round(n) || MAX_LAYERS));
   const layersLocked = q.has('layers');   // a link that sets the count hides the picker
-  let layerCount = 3;
+  let layerCount = MAX_LAYERS;
   if (layersLocked) layerCount = clampLayers(+q.get('layers'));
   else { try { layerCount = clampLayers(+localStorage.getItem('present.layers')); } catch (e) {} }
 
