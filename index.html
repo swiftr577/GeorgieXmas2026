@@ -217,7 +217,7 @@
     text-align: center;
     text-shadow: 0 1px 0 rgba(0, 0, 0, .3);
   }
-  .rewrap, .sound, .layers {
+  .rewrap, .sound, .setup button {
     border: 0;
     background: none;
     color: var(--ink);
@@ -236,17 +236,21 @@
   }
   .rewrap.show { visibility: visible; opacity: 1; }
   .rewrap:active { background: rgba(244, 235, 221, .14); }
-  .sound, .layers {
+  .sound, .setup {
     position: fixed;
     top: calc(env(safe-area-inset-top) + 8px);
+    z-index: 5;
+  }
+  .sound, .setup button {
     padding: 6px 10px;
     font-size: 20px;
     opacity: .75;
-    z-index: 5;
   }
   .sound { right: 12px; }
-  .layers { left: 12px; transition: opacity .3s; }
-  .layers.away { opacity: 0; pointer-events: none; }
+  /* the giver's settings: only on show while the present is still tied up */
+  .setup { left: 12px; display: flex; gap: 8px; transition: opacity .3s; }
+  .setup.away { opacity: 0; pointer-events: none; }
+  .setup button[hidden] { display: none; }
   :focus-visible { outline: 2px solid var(--ink); border-radius: 6px; }
 
   #fx {
@@ -268,7 +272,10 @@
 </head>
 <body>
 <main class="stage">
-  <button class="layers" id="layersBtn" type="button"></button>
+  <div class="setup" id="setup">
+    <button id="layersBtn" type="button"></button>
+    <button id="levelBtn" type="button"></button>
+  </div>
   <button class="sound" id="sound" type="button" aria-pressed="true">Sound on</button>
 
   <div class="gift tied" id="gift">
@@ -321,11 +328,21 @@
   'use strict';
   const $ = id => document.getElementById(id);
   const gift = $('gift'), card = $('card'), papers = $('papers'), touch = $('touch'), bow = $('bow');
-  const prompt = $('prompt'), rewrap = $('rewrap'), soundBtn = $('sound'), layersBtn = $('layersBtn'), fx = $('fx');
+  const prompt = $('prompt'), rewrap = $('rewrap'), soundBtn = $('sound'), fx = $('fx');
+  const setup = $('setup'), layersBtn = $('layersBtn'), levelBtn = $('levelBtn');
   const W = 864, H = 1152;
   const MAX_LAYERS = 5;
-  // share of a layer gone before the rest falls away: less for the outer layers so five isn't a chore
-  const tearDone = () => idx === layers.length - 1 ? 0.55 : 0.4;
+  // Difficulty. r: width of a tear (canvas px). outer / last: share of a layer that must be
+  // gone before the rest falls away. reach: how far one swipe tears before the piece comes off.
+  const LEVELS = {
+    easy:   { label: 'Easy',   r: 125, outer: .28, last: .40, reach: Infinity },
+    medium: { label: 'Medium', r: 84,  outer: .40, last: .55, reach: Infinity },
+    hard:   { label: 'Hard',   r: 44,  outer: .60, last: .65, reach: 440 }
+  };
+  const LEVEL_ORDER = ['easy', 'medium', 'hard'];
+  let level = 'medium';
+  const lv = () => LEVELS[level];
+  const tearDone = () => idx === layers.length - 1 ? lv().last : lv().outer;
   const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
   const rand = (a, b) => a + Math.random() * (b - a);
   const pick = a => a[Math.random() * a.length | 0];
@@ -349,6 +366,10 @@
   let layerCount = MAX_LAYERS;
   if (layersLocked) layerCount = clampLayers(+q.get('layers'));
   else { try { layerCount = clampLayers(+localStorage.getItem('present.layers')); } catch (e) {} }
+  const askedLevel = (q.get('level') || q.get('difficulty') || '').toLowerCase();
+  const levelLocked = askedLevel in LEVELS;
+  if (levelLocked) level = askedLevel;
+  else { try { const saved = localStorage.getItem('present.level'); if (saved in LEVELS) level = saved; } catch (e) {} }
 
   /* ---------- Wrapping paper designs ---------- */
   function base(c, color, grain, fibres) {
@@ -583,7 +604,6 @@
   }
 
   /* ---------- Tearing ---------- */
-  const R = 84;            // tear radius in canvas px
   function blob(x, y, r) {
     const { ctx, design } = layers[idx];
     const n = 11, pts = [];
@@ -607,6 +627,7 @@
   }
   function tearLine(x0, y0, x1, y1) {
     const dist = Math.hypot(x1 - x0, y1 - y0);
+    const R = lv().r;
     const steps = Math.max(1, Math.ceil(dist / (R * .4)));
     for (let i = 1; i <= steps; i++) {
       const t = i / steps;
@@ -632,14 +653,15 @@
     return [(e.clientX - r.left) / r.width * W, (e.clientY - r.top) / r.height * H];
   };
 
-  let last = null, lastCheck = 0;
+  let last = null, lastCheck = 0, reach = 0;
   touch.addEventListener('pointerdown', e => {
     if (state === 'tied') { nudgeBow(); return; }
     if (state !== 'tearing') return;
     e.preventDefault();
     touch.setPointerCapture(e.pointerId);
     last = toCanvas(e);
-    blob(last[0], last[1], R * .9);
+    reach = 0;
+    blob(last[0], last[1], lv().r * .9);
     scraps(e.clientX, e.clientY, 0, 0, 3);
     tearSound(30);
   });
@@ -652,8 +674,13 @@
     scraps(e.clientX, e.clientY, e.movementX || 0, e.movementY || 0, speed > 40 ? 2 : 1);
     tearSound(speed);
     last = p;
+    reach += speed;
     const now = performance.now();
-    if (now - lastCheck > 220) { lastCheck = now; if (tornShare() > tearDone()) layerDone(); }
+    if (now - lastCheck > 220) { lastCheck = now; if (tornShare() > tearDone()) { layerDone(); return; } }
+    if (reach > lv().reach) {                 // hard: the strip snaps off, grab again
+      scraps(e.clientX, e.clientY, e.movementX || 0, e.movementY || 0, 4);
+      endTear();
+    }
   });
   const endTear = () => {
     if (!last) return;
@@ -721,7 +748,7 @@
     if (state !== 'tied') return;
     state = 'tearing';
     gift.classList.replace('tied', 'untied');
-    layersBtn.classList.add('away');
+    setup.classList.add('away');
     const fling = Math.abs(dx) > 8 ? Math.sign(dx) : 1;
     bow.style.transform = reduceMotion ? '' :
       `translate(${dx * .7 + fling * 90}px, ${dy * .7 + innerHeight}px) rotate(${fling * 50}deg)`;
@@ -755,7 +782,7 @@
     card.style.removeProperty('--ry');
     wrap();
     bow.style.transform = '';
-    if (!layersLocked) layersBtn.classList.remove('away');
+    setup.classList.remove('away');
     say('Pull the bow to untie it');
   }
   rewrap.addEventListener('click', reset);
@@ -774,7 +801,20 @@
     showLayerCount();
     wrap();
   });
-  if (layersLocked) layersBtn.classList.add('away');
+  layersBtn.hidden = layersLocked;
+
+  /* ---------- How hard it is to unwrap ---------- */
+  function showLevel() {
+    levelBtn.textContent = lv().label;
+    levelBtn.setAttribute('aria-label', `Difficulty: ${lv().label}. Tap to change.`);
+  }
+  levelBtn.addEventListener('click', () => {
+    if (state !== 'tied') return;
+    level = LEVEL_ORDER[(LEVEL_ORDER.indexOf(level) + 1) % LEVEL_ORDER.length];
+    try { localStorage.setItem('present.level', level); } catch (e) {}
+    showLevel();
+  });
+  levelBtn.hidden = levelLocked;
 
   /* ---------- Tilt the card once it is out ---------- */
   card.addEventListener('pointerdown', e => {
@@ -974,12 +1014,13 @@
 
   /* ---------- Go ---------- */
   showLayerCount();
+  showLevel();
   wrap();
   say('Pull the bow to untie it');
 
   // small hook for automated checks
   window.__present = {
-    state: () => state, layer: () => idx, layers: () => layers.length, tornShare,
+    state: () => state, difficulty: () => level, layer: () => idx, layers: () => layers.length, tornShare,
     audio: () => ac ? ac.state : 'none',
     level: () => {
       if (!meter) return 0;
